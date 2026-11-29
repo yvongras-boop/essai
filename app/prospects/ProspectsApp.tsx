@@ -6,6 +6,7 @@ type Status = "nouveau" | "contacte" | "devis" | "gagne" | "perdu";
 
 type Prospect = {
   id: string;
+  fotostudioId: string;
   nom: string;
   email: string;
   telephone: string;
@@ -32,12 +33,23 @@ const STATUTS: { id: Status; label: string; color: string }[] = [
   { id: "perdu", label: "Perdu", color: "bg-gray-100 text-gray-600 border-gray-300" },
 ];
 
-const TYPES = ["Mariage", "Anniversaire", "Entreprise", "Baptême", "Salon / Foire", "Autre"];
+const TYPES = [
+  "Mariage", "Anniversaire", "Entreprise", "Baptême", "Événement", "Salon / Foire",
+  "Photo d'identité", "Portrait / Famille", "Autre",
+];
 const FORMULES = ["", "Essentiel (289 €)", "Signature (389 €)", "Héritage (489 €)", "Sur mesure"];
-const SOURCES = ["Site web", "Instagram", "Facebook", "Bouche-à-oreille", "Salon", "Google", "Fotostudio", "Autre"];
+const SOURCES = [
+  "Site web", "Google", "Instagram", "Facebook", "Bouche-à-oreille", "Salon", "Événement",
+  "Concours Selfie Berry", "Fotostudio", "Autre",
+];
+
+const FOTOSTUDIO_CONTACT_URL = "https://www.fotostudio.io/app/contacts/";
+
+/** Ajoute la valeur courante aux options si elle n'y figure pas (données importées). */
+const withCurrent = (opts: string[], v: string) => (v && !opts.includes(v) ? [...opts, v] : opts);
 
 const CSV_FIELDS: (keyof Prospect)[] = [
-  "nom", "email", "telephone", "typeEvenement", "dateEvenement", "lieu",
+  "fotostudioId", "nom", "email", "telephone", "typeEvenement", "dateEvenement", "lieu",
   "formule", "budget", "source", "statut", "relance", "notes", "creeLe", "majLe",
 ];
 
@@ -49,6 +61,7 @@ const uid = () =>
 
 const empty = (): Prospect => ({
   id: "",
+  fotostudioId: "",
   nom: "",
   email: "",
   telephone: "",
@@ -74,7 +87,7 @@ const frDate = (d: string) =>
 function load(): Prospect[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Prospect[]) : [];
+    return raw ? (JSON.parse(raw) as Prospect[]).map((p) => ({ ...empty(), ...p })) : [];
   } catch {
     return [];
   }
@@ -196,7 +209,7 @@ export default function ProspectsApp() {
   }
 
   function exportCsv() {
-    const blob = new Blob(["﻿" + toCsv(list)], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob(["\ufeff" + toCsv(list)], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `prospects-${today()}.csv`;
@@ -205,10 +218,40 @@ export default function ProspectsApp() {
   }
 
   async function importCsv(file: File) {
-    const imported = parseCsv((await file.text()).replace(/^﻿/, ""));
+    const imported = parseCsv((await file.text()).replace(/^\ufeff/, ""));
     if (!imported.length) return alert("Aucun prospect lisible dans ce fichier.");
-    setList((prev) => [...imported, ...prev]);
-    alert(`${imported.length} prospect(s) importé(s).`);
+    let added = 0;
+    let updated = 0;
+    const next = [...list];
+    const nouveaux: Prospect[] = [];
+    for (const imp of imported) {
+      const email = imp.email.trim().toLowerCase();
+      const i = next.findIndex(
+        (p) =>
+          (imp.fotostudioId && p.fotostudioId === imp.fotostudioId) ||
+          (email && p.email.trim().toLowerCase() === email),
+      );
+      if (i === -1) {
+        nouveaux.push(imp);
+        added++;
+      } else {
+        // Coordonnées rafraîchies, suivi local (statut, relance, budget, notes) conservé.
+        const cur = next[i];
+        next[i] = {
+          ...cur,
+          fotostudioId: imp.fotostudioId || cur.fotostudioId,
+          nom: imp.nom || cur.nom,
+          email: imp.email || cur.email,
+          telephone: imp.telephone || cur.telephone,
+          dateEvenement: cur.dateEvenement || imp.dateEvenement,
+          lieu: cur.lieu || imp.lieu,
+          notes: cur.notes || imp.notes,
+        };
+        updated++;
+      }
+    }
+    setList([...nouveaux, ...next]);
+    alert(`${added} ajouté(s), ${updated} mis à jour.`);
   }
 
   return (
@@ -403,6 +446,7 @@ function Card({ p, now, onOpen, onMove }: { p: Prospect; now: string; onOpen: ()
       </div>
       <div className="mt-1 text-xs text-dark/60">
         {p.typeEvenement} · {frDate(p.dateEvenement)}
+        {p.fotostudioId && <span className="ml-1 rounded bg-indigo/10 px-1 text-[10px] font-semibold text-indigo">FS</span>}
       </div>
       <div className="mt-2 flex items-center justify-between gap-2">
         <RelanceBadge p={p} now={now} />
@@ -456,7 +500,7 @@ function Editor({
           </Field>
           <Field label="Type d'événement">
             <select value={f.typeEvenement} onChange={(e) => set("typeEvenement", e.target.value)} className="input">
-              {TYPES.map((t) => <option key={t}>{t}</option>)}
+              {withCurrent(TYPES, f.typeEvenement).map((t) => <option key={t}>{t}</option>)}
             </select>
           </Field>
           <Field label="Date de l'événement">
@@ -483,7 +527,7 @@ function Editor({
           </Field>
           <Field label="Source">
             <select value={f.source} onChange={(e) => set("source", e.target.value)} className="input">
-              {SOURCES.map((t) => <option key={t}>{t}</option>)}
+              {withCurrent(SOURCES, f.source).map((t) => <option key={t}>{t}</option>)}
             </select>
           </Field>
           <Field label="Statut">
@@ -515,8 +559,13 @@ function Editor({
           </Field>
         </div>
 
-        {(f.email || f.telephone) && (
+        {(f.email || f.telephone || f.fotostudioId) && (
           <div className="mt-4 flex flex-wrap gap-2 text-sm">
+            {f.fotostudioId && (
+              <a href={FOTOSTUDIO_CONTACT_URL + f.fotostudioId} target="_blank" rel="noreferrer" className="btn-ghost">
+                Fiche Fotostudio ↗
+              </a>
+            )}
             {f.email && <a href={`mailto:${f.email}`} className="btn-ghost">✉ Écrire</a>}
             {f.telephone && <a href={`tel:${f.telephone.replace(/\s/g, "")}`} className="btn-ghost">☎ Appeler</a>}
             {f.telephone && (
